@@ -67,7 +67,7 @@ export class PrinterStatus implements IPrinterResponse
                          break;
 
                      case 'currentfile':
-                         this.CurrentFile = parts[1].trim();
+                         this.CurrentFile = PrinterStatus.DecodeFileName(parts[1].trim());
                          break;
 
                      case 'led':
@@ -121,6 +121,15 @@ export class PrinterStatus implements IPrinterResponse
              }
          });
          return result;
+     }
+
+     /**
+      * File names are sent to the printer as UTF-8, but its replies are read as
+      * latin1. Turns "GrÃ¶Ã\u009fe.gx" back into "Größe.gx".
+      */
+     private static DecodeFileName(name: string): string {
+         const decoded = Buffer.from(name, 'latin1').toString('utf8');
+         return decoded.includes('\ufffd') ? name : decoded;
      }
 
      /**

@@ -1,11 +1,13 @@
 // Runs the compiled CLI against the fake printer. Start it from src/ with
-// "npm run test:cli". Port 8899 has to be free.
+// "npm run test:cli". Port 8899 has to be free. The test for a camera that is off
+// needs port 8080 to be free as well and is skipped otherwise.
 
 const { test, before, after } = require('node:test');
 const assert = require('node:assert');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -47,7 +49,7 @@ const stopStub = () => new Promise((resolve) => {
 
 before(async () => {
     fs.writeFileSync(gcodePath, ';TIME:60\nG28\nG1 X10 Y10 Z0.3 F3000\nG1 X20 E1\n');
-    await startStub({ STUB_PRINT_SECONDS: '25' });
+    await startStub({ STUB_PRINT_SECONDS: '12' });
 });
 
 after(async () => {
@@ -110,6 +112,9 @@ test('checks files and refuses prints outside the build volume', async () => {
         wide: 'G1 X-76 Y0 Z0.3\nG1 X10 E1\n',
         tall: 'G1 X0 Y0 Z151\nG1 X10 E1\n',
         relative: 'M83\nG1 X0 Y0 Z0.3\nG1 Y80 E1\n',
+        'after a relative move': 'G1 X0 Y0 Z0.3\nG1 X10 E1\nG91\nG1 Z5\nG90\nG1 X90 E5\n',
+        'by a relative move': 'G1 X70 Y0 Z0.3\nG91\nG1 X10 E1\n',
+        'with leading zeros': 'G01 X0 Y0 Z0.3\nG01 X90 E1\n',
     };
     for (const [name, content] of Object.entries(files)) {
         const filePath = path.join(folder, name + '.gcode');
@@ -117,6 +122,15 @@ test('checks files and refuses prints outside the build volume', async () => {
         assert.equal((await run('print', filePath)).json.error.code, 'does_not_fit', name);
         assert.equal((await run('upload', filePath)).json.error.code, 'does_not_fit', name);
     }
+
+    const relativeStart = path.join(folder, 'relative start.gcode');
+    fs.writeFileSync(relativeStart, 'G91\nG1 Z5\nG90\nG1 X0 Y0 Z0.3\nG1 X10 E1\nG91\nG1 E-2\nG1 X200 Z5\n');
+    assert.deepEqual((await run('check', relativeStart)).json.extents, { minX: 0, maxX: 10, minY: 0, maxY: 0, maxZ: 0.3 });
+
+    const arcs = path.join(folder, 'arcs.gcode');
+    fs.writeFileSync(arcs, 'G1 X0 Y0 Z0.3\nG1 X10 E1\nG2 X20 Y0 I5 J0 E2\n');
+    assert.equal((await run('check', arcs)).json.arcs, true);
+    assert.equal((await run('print', arcs)).json.error.code, 'unsupported_file');
 
     const noMoves = path.join(folder, 'no moves.gcode');
     fs.writeFileSync(noMoves, 'G28\nG1 X10\n');
@@ -141,6 +155,34 @@ test('understands PrusaSlicer files', async () => {
     const converted = CuraToFlashforge.Convert(fs.readFileSync(filePath, 'latin1')).text;
     assert.doesNotMatch(converted, /G21/);
     assert.match(converted, /G1 X-\.5 Y2 E1\.5 F600/);
+});
+
+test('leaves control to another app, except for stop', async () => {
+    const otherApp = net.connect(8899, '127.0.0.1');
+    let received = '';
+    otherApp.on('data', (data) => received += data);
+    const send = async (command, reply) => {
+        received = '';
+        otherApp.write(command + '\n');
+        while (!received.includes(reply)) {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+    };
+
+    // The command before this one has released control.
+    await send('~M601 S1', 'Control Success');
+
+    const refused = await run('status');
+    assert.equal(refused.exitCode, 4);
+    assert.equal(refused.json.error.code, 'in_use');
+    await send('~M601 S1', 'Control failed');
+
+    assert.equal((await run('stop')).exitCode, 0);
+
+    // An app that goes without releasing control only blocks it for a while.
+    await send('~M601 S1', 'Control Success');
+    otherApp.destroy();
+    assert.equal((await run('status')).exitCode, 0);
 });
 
 test('info, light and raw commands', async () => {
@@ -176,12 +218,36 @@ test('prints, refuses a second print, pauses, resumes, stops', async () => {
     assert.equal((await run('pause')).json.error.code, 'not_printing');
 });
 
+test('keeps umlauts in file names', async () => {
+    const filePath = path.join(folder, 'Größe 5.gcode');
+    fs.copyFileSync(gcodePath, filePath);
+    const { storedAs } = (await run('print', filePath)).json;
+    assert.equal((await run('status')).json.file, storedAs);
+    assert.equal((await run('stop')).exitCode, 0);
+});
+
 test('prints a stored file and waits for the end', async () => {
     const result = await run('print-stored', 'My Part.gx', '--wait');
     assert.equal(result.exitCode, 0, result.stdout);
     assert.equal(result.json.state, 'idle');
     assert.equal(result.json.wasPrinting, true);
     assert.match(result.stderr, /printing: \d+ %/);
+});
+
+test('says that the camera is off when the printer refuses the connection', async (t) => {
+    const portInUse = await new Promise((resolve) => {
+        const socket = net.connect(8080, '127.0.0.1', () => resolve(true));
+        socket.on('error', () => resolve(false));
+        socket.on('connect', () => socket.destroy());
+    });
+    if (portInUse) {
+        t.skip('port 8080 is in use');
+        return;
+    }
+
+    const result = await run('snapshot', path.join(folder, 'off.jpg'), '--printer', '127.0.0.1');
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.json.error.code, 'camera_off');
 });
 
 test('reads one camera frame from an MJPEG stream', async () => {
@@ -202,8 +268,17 @@ test('reads one camera frame from an MJPEG stream', async () => {
 
 test('reports an unreachable printer', async () => {
     await stopStub();
-    const result = await run('status');
-    assert.equal(result.exitCode, 3);
-    assert.equal(result.json.error.code, 'unreachable');
+    for (const args of [['status'], ['wait', '--timeout', '0.01']]) {
+        const result = await run(...args);
+        assert.equal(result.exitCode, 3, args.join(' '));
+        assert.equal(result.json.error.code, 'unreachable');
+    }
     await startStub({});
+});
+
+test('stops waiting when the printer reports a completed print', async () => {
+    await stopStub();
+    await startStub({ STUB_MACHINE_STATUS: 'BUILDING_COMPLETED' });
+    const result = await run('wait', '--timeout', '0.05');
+    assert.equal(result.exitCode, 0, result.stdout);
 });

@@ -22,7 +22,7 @@ Setup
 Look
   status                   State, temperatures, current file and progress
   info                     Model, firmware, serial number and build volume
-  snapshot [file.jpg]      Save a camera picture
+  snapshot [file.jpg]      Save a camera picture (the camera is only on during a print)
 
 Print
   check <file>             What a print file will do: size, time, filament, temperatures
@@ -30,7 +30,7 @@ Print
   upload <file>            Upload a file without printing it
   print-stored <name>      Print a file already on the printer (the "storedAs" name)
   wait                     Wait until the current print has ended
-  pause | resume | stop    Control the current print
+  pause | resume | stop    Control the current print (stop works even if another app has control)
 
 Other
   light <on|off>           Switch the enclosure light
@@ -54,10 +54,10 @@ Exit codes
 Before printing without a person nearby
   - 3D models (.stl, .3mf, ...) must be sliced for this printer first. print and upload
     refuse files that reach beyond the build volume.
-  - "idle" doesn't mean the bed is empty: a finished part stays on it. Take a snapshot and
-    look at it before every print.
+  - "idle" doesn't mean the bed is empty: a finished part stays on it. The camera is
+    off between prints, so ask someone to confirm that the bed is empty before every print.
   - After an error from print, run status before trying again: the print may have started.
-  - A print that ended may have finished or been stopped at the printer. Take a snapshot to check.
+  - A print that ended may have finished or been stopped at the printer. Ask someone to check.
 `;
 
 /** What each error code means for the exit code. Anything else exits with 1. */
@@ -74,6 +74,14 @@ const startConfirmationMilliseconds = 90000;
 
 /** How often to check on a print while waiting for it to end. */
 const waitPollMilliseconds = 10000;
+
+/**
+ * How long to wait before asking again for control of the printer. The first
+ * time another command may just be finishing. The second time an app may have
+ * gone without releasing control: the printer then frees itself after about
+ * 15 s, but only if nobody asks in the meantime.
+ */
+const controlRetryDelaysMilliseconds = [2000, 20000];
 
 /** How long the printer may be unreachable before waiting is given up. */
 const waitOutageMilliseconds = 5 * 60000;
@@ -147,29 +155,52 @@ function GetPrinterAddress(options: CliOptions): string {
 /**
  * Connects, runs an operation and disconnects again, so the printer is free
  * for other commands and for the desktop app in between.
+ * @param takeOver Whether to go ahead even if another app has control.
  */
-async function WithPrinterAsync<T>(address: string, operation: (printer: Printer) => Promise<T>): Promise<T> {
-    // Another command may be holding the printer for a moment.
-    const connectAttempts = 3;
-
-    for (let attempt = 1; ; attempt++) {
+async function WithPrinterAsync<T>(
+    address: string,
+    operation: (printer: Printer) => Promise<T>,
+    takeOver = false): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
         const printer = new Printer(address);
         try {
-            await printer.ConnectAsync();
+            await printer.ConnectAsync(takeOver);
         } catch (error) {
             printer.Disconnect();
-            if (GetErrorCode(error) === 'in_use' && attempt < connectAttempts) {
-                await Delay(2000);
+            if (GetErrorCode(error) === 'in_use' && attempt < controlRetryDelaysMilliseconds.length) {
+                LogProgress('Another app has control of the printer, trying again');
+                await Delay(controlRetryDelaysMilliseconds[attempt]);
                 continue;
             }
             throw error;
         }
 
         try {
-            return await operation(printer);
+            const result = await operation(printer);
+            await ReleaseControlAsync(printer);
+            return result;
+        } catch (error) {
+            // After any other error the printer may still be taking in a file,
+            // and the command would end up inside it.
+            if (error instanceof CliError) {
+                await ReleaseControlAsync(printer);
+            }
+            throw error;
         } finally {
             printer.Disconnect();
         }
+    }
+}
+
+/**
+ * Lets other apps use the printer again. The command itself is done by now, so
+ * a failure doesn't matter: the printer frees itself after a while.
+ */
+async function ReleaseControlAsync(printer: Printer): Promise<void> {
+    try {
+        await printer.ReleaseControlAsync();
+    } catch {
+        // See above.
     }
 }
 
@@ -262,7 +293,12 @@ function RequireSingleLine(text: string): string {
  * always notice, and G-code for another printer usually gives itself away here.
  */
 async function RequireFitAsync(printer: Printer, filePath: string): Promise<void> {
-    const extents = ReadGcodeInfo(fs.readFileSync(filePath)).extents;
+    const { arcs, extents } = ReadGcodeInfo(fs.readFileSync(filePath));
+    if (arcs) {
+        throw new CliError(
+            'unsupported_file',
+            'The file contains arc moves (G2, G3), which the printer doesn\'t know. Slice it again without arc fitting.');
+    }
     if (extents == null) {
         throw new CliError('unsupported_file', 'The file contains no printing moves: ' + filePath);
     }
@@ -356,6 +392,7 @@ async function WaitForPrintEndAsync(address: string, deadline: number): Promise<
     let lastLogged = '';
     let sawPrint = false;
     let lastContactAt = Date.now();
+    let lastError: any = null;
 
     for (;;) {
         try {
@@ -365,8 +402,10 @@ async function WaitForPrintEndAsync(address: string, deadline: number): Promise<
                 return current;
             });
             lastContactAt = Date.now();
+            lastError = null;
 
-            if (state.state === 'idle') {
+            // Finished prints can stay "completed" until someone confirms them at the printer.
+            if (state.state === 'idle' || state.machineStatus === 'BUILDING_COMPLETED') {
                 return { state: state.state, wasPrinting: sawPrint, file, lastProgress };
             }
 
@@ -381,10 +420,14 @@ async function WaitForPrintEndAsync(address: string, deadline: number): Promise<
             if (Date.now() - lastContactAt > waitOutageMilliseconds) {
                 throw error;
             }
+            lastError = error;
             LogProgress('No answer from the printer, trying again: ' + error.message);
         }
 
         if (Date.now() >= deadline) {
+            if (lastError != null) {
+                throw lastError;
+            }
             throw new CliError('timeout', 'The print is still running. Waiting stopped, the print continues.');
         }
         await Delay(Math.max(0, Math.min(waitPollMilliseconds, deadline - Date.now())));
@@ -474,7 +517,13 @@ const commands: { [name: string]: Command } = {
             const camera = new Printer(GetPrinterAddress(options)).PrinterCamera;
             const filePath = path.resolve(
                 file ?? 'printer-' + new Date().toISOString().slice(0, 19).replace(/:/g, '-') + '.jpg');
-            const frame = await ReadCameraFrameAsync(camera.GetStreamAddress());
+            const frame = await ReadCameraFrameAsync(camera.GetStreamAddress()).catch(error => {
+                // The printer is there but nothing listens on the camera port.
+                if (error.code === 'ECONNREFUSED') {
+                    throw new CliError('camera_off', 'The camera is off. The printer only turns it on during a print.');
+                }
+                throw error;
+            });
             fs.writeFileSync(filePath, frame);
             return { file: filePath };
         },
@@ -548,11 +597,11 @@ const commands: { [name: string]: Command } = {
     },
     stop: {
         arguments: [],
-        // Always sent, whatever state the printer reports.
+        // Always sent, whatever state the printer reports and whoever has control.
         run: (_, options) => WithPrinterAsync(GetPrinterAddress(options), async printer => {
             await printer.StopPrintingAsync();
             return {};
-        }),
+        }, true),
     },
     light: {
         arguments: ['on|off'],

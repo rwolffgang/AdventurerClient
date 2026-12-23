@@ -9,7 +9,7 @@ This document describes the app's structure, the network protocol of the FlashFo
 | Desktop shell | Electron 12 |
 | User interface | Angular 12 |
 | Printer communication | Node.js `net` socket (port 8899) |
-| Camera | MJPEG stream (port 8080) via `mjpeg-camera` |
+| Camera | MJPEG stream (port 8080) via `mjpeg-camera`. Only on during a print; otherwise the printer refuses the connection |
 | Language | TypeScript |
 
 Source lives under `src/`. The Electron main process entry is `src/electronMain.ts`; the Angular app and printer SDK are under `src/electronApp/`.
@@ -68,6 +68,8 @@ Communication uses a single persistent TCP connection on **port 8899**. Commands
 | `~M24` / `~M25` / `~M26` | Resume / pause / stop print |
 
 On v2.x firmware the client sends `~M601 S1` immediately after connecting. The printer answers `Control Success` once; a **second** `~M601 S1` on the same TCP connection returns `Control failed.` even though control is already held — that is not a real error. The client tracks control state and skips redundant M601 calls before upload.
+
+Control belongs to the printer, not to the connection: it lasts about 15 seconds longer than a connection that is closed without `~M602`, every refused `~M601` in that time starts the 15 seconds again, and `~M602` releases it even when another connection has it. The app uses that to take over after a reconnect. The `adventurer` command releases control when it is done and doesn't take it from others, except for `stop`.
 
 ### File upload sequence (Adventurer III Pro, firmware v2.x)
 

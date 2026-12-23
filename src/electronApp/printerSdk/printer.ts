@@ -175,8 +175,10 @@ export class Printer {
 
     /**
      * Connect to the printer.
+     * @param takeOver Whether to take control even if another connection has it.
+     * Otherwise connecting fails in that case.
      */
-    async ConnectAsync(): Promise<void> {
+    async ConnectAsync(takeOver = true): Promise<void> {
         return new Promise((a, r) => {
             this.printerConnection = new net.Socket();
 
@@ -213,7 +215,7 @@ export class Printer {
                     this.isConnected = true;
                     this.lastDataReceivedAt = Date.now();
 
-                    await this.TakeControlAsync();
+                    await this.TakeControlAsync(takeOver);
                     await this.GetPrinterStatusAsync();
                     a();
                 } catch (ex) {
@@ -441,10 +443,25 @@ export class Printer {
     /**
      * Takes exclusive control of the printer (v2.x firmware).
      */
-    TakeControlAsync(): Promise<void> {
+    TakeControlAsync(takeOver = true): Promise<void> {
         return this.RunExclusive(async () => {
             this.ValidatePrinterReady();
-            await this.TakeControlAsyncInternal();
+            await this.TakeControlAsyncInternal(takeOver);
+        });
+    }
+
+    /**
+     * Gives up control of the printer. Without this the printer refuses other
+     * connections for about 15 s after this one is closed.
+     */
+    ReleaseControlAsync(): Promise<void> {
+        return this.RunExclusive(async () => {
+            this.ValidatePrinterReady();
+            this.hasPrinterControl = false;
+            await this.SendCommandAndWaitForAck(
+                '~' + MachineCommands.ReleaseControl,
+                MachineCommands.ReleaseControl,
+                this.statusTimeoutMilliseconds);
         });
     }
 
@@ -547,8 +564,10 @@ export class Printer {
      * Takes exclusive control without re-entering the communication lock.
      * Skips M601 when this connection already holds control — the firmware
      * answers "Control failed." to a duplicate M601 on the same socket.
+     * M602 releases control no matter which connection has it, so taking over
+     * also takes it away from another app.
      */
-    private async TakeControlAsyncInternal(): Promise<void> {
+    private async TakeControlAsyncInternal(takeOver: boolean): Promise<void> {
         if (this.hasPrinterControl) {
             ErrorLogger.Trace('Printer control already held on this connection, skipping M601');
             return;
@@ -559,7 +578,7 @@ export class Printer {
             this.hasPrinterControl = true;
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
-            if (!message.includes('Printer control failed')) {
+            if (!takeOver || !message.includes('Printer control failed')) {
                 throw error;
             }
 

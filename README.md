@@ -101,11 +101,12 @@ npm link
 The command uses the printer the app last connected to. Without the app, set it once with `adventurer use <address>`, for example `adventurer use 192.168.1.50`. Then print:
 
 ```bash
-adventurer snapshot bed.jpg
-adventurer print part.gcode --wait
+adventurer print part.gcode
+adventurer snapshot first-layer.jpg
+adventurer wait
 ```
 
-`adventurer --help` lists every command, the output format and the exit codes. To let an agent print, tell it to run that first. It includes the checks to make when nobody is near the printer, above all that the bed is empty, which the printer can't tell.
+`adventurer --help` lists every command, the output format and the exit codes. To let an agent print, tell it to run that first. It includes the checks to make when nobody is near the printer, above all that the bed is empty. The printer can't tell, and its camera is only on during a print, so someone has to look.
 
 `print` and `upload` refuse to run unless the printer is idle. They also refuse files that reach beyond the build volume; `adventurer check <file>` shows what a file will do. The command uses the same connection as the app, so if the printer reports that another app has control, disconnect the app and try again.
 

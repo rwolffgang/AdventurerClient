@@ -50,6 +50,21 @@ const currentPrint = () => {
     return print;
 };
 
+// The connection that has control. Like on the real printer, M602 releases it for
+// everyone, it outlasts its connection by a while, and asking for it in that time
+// starts the time again.
+let controlHolder = null;
+let controlTimer = null;
+const freeControlLater = () => {
+    clearTimeout(controlTimer);
+    controlTimer = setTimeout(() => {
+        if (controlHolder && controlHolder.destroyed) {
+            controlHolder = null;
+        }
+    }, 15000);
+    controlTimer.unref();
+};
+
 const getMachineStatus = () =>
     process.env.STUB_MACHINE_STATUS || (currentPrint() ? 'BUILDING_FROM_SD' : 'READY');
 
@@ -63,9 +78,6 @@ const server = net.createServer((socket) => {
 
     // State for the in-progress file transfer.
     let transfer = null;
-
-    // Whether this socket already sent a successful M601.
-    let hasControl = false;
 
     // Whether the enclosure light is currently on.
     let lightOn = false;
@@ -131,18 +143,19 @@ const server = net.createServer((socket) => {
         switch (command) {
             case 'M601':
                 respond('CMD M601 Received.');
-                if (hasControl) {
+                if (controlHolder) {
+                    freeControlLater();
                     respond('Control failed.');
                 } else {
                     respond('Control Success V2.1.');
-                    hasControl = true;
+                    controlHolder = socket;
                 }
                 respond('ok');
                 return;
             case 'M602':
                 respond('CMD M602 Received.');
                 respond('Control Release.');
-                hasControl = false;
+                controlHolder = null;
                 respond('ok');
                 return;
             case 'M28': {
@@ -302,7 +315,12 @@ const server = net.createServer((socket) => {
     });
 
     socket.on('error', () => { /* client disconnected */ });
-    socket.on('close', () => console.log('Client disconnected'));
+    socket.on('close', () => {
+        console.log('Client disconnected');
+        if (controlHolder === socket) {
+            freeControlLater();
+        }
+    });
 });
 
 server.listen(8899, '127.0.0.1', () => {

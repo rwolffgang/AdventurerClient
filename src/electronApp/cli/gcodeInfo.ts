@@ -16,6 +16,8 @@ export interface GcodeInfo {
     filamentMetres: number | null;
     nozzleTemperature: number | null;
     bedTemperature: number | null;
+    /** Whether the file has arc moves (G2, G3), which the firmware doesn't know. */
+    arcs: boolean;
     /** Null when the file extrudes nothing. */
     extents: Extents | null;
 }
@@ -33,6 +35,7 @@ export function ReadGcodeInfo(fileBytes: Buffer): GcodeInfo {
         filamentMetres: gx.readUInt32LE(0x20) / 100 || null,
         nozzleTemperature: ReadHighestTemperature(text, /^M10[49]\b[^;\n]*?S(\d+)/gm),
         bedTemperature: ReadHighestTemperature(text, /^M1[49]0\b[^;\n]*?S(\d+)/gm),
+        arcs: /^G0*[23]\b/m.test(text),
         extents: ReadExtents(text),
     };
 }
@@ -62,32 +65,32 @@ function ReadHighestTemperature(text: string, command: RegExp): number | null {
 function ReadExtents(text: string): Extents | null {
     const position: { [axis: string]: number } = { X: 0, Y: 0, Z: 0, E: 0 };
     const extents: Extents = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity, maxZ: 0 };
+    let relativeMoves = false;
     let relativeExtrusion = false;
 
     for (const line of text.split('\n')) {
-        const command = line.match(/^[GM]\d+/)?.[0];
+        // Some programs write G01 instead of G1.
+        const command = line.match(/^[GM]\d+/)?.[0].replace(/^([GM])0+(?=\d)/, '$1');
         if (command === 'M82' || command === 'M83') {
             relativeExtrusion = command === 'M83';
             continue;
         }
-        if (command === 'G91') {
-            // Relative moves come after the print, in the end code.
-            break;
+        if (command === 'G90' || command === 'G91') {
+            relativeMoves = command === 'G91';
+            continue;
         }
         if (command !== 'G0' && command !== 'G1' && command !== 'G92') {
             continue;
         }
 
         const start = { ...position };
-        const words = line.split(';')[0].match(/[XYZE]-?\d*\.?\d+/g) ?? [];
-        for (const word of words) {
-            position[word[0]] = parseFloat(word.slice(1));
+        for (const word of line.split(';')[0].match(/[XYZE]-?\d*\.?\d+/g) ?? []) {
+            const axis = word[0];
+            const relative = command !== 'G92' && (relativeMoves || (axis === 'E' && relativeExtrusion));
+            position[axis] = (relative ? start[axis] : 0) + parseFloat(word.slice(1));
         }
 
-        const extrudes = relativeExtrusion
-            ? words.some(word => word[0] === 'E') && position.E > 0
-            : position.E > start.E;
-        if (command === 'G92' || !extrudes || (position.X === start.X && position.Y === start.Y)) {
+        if (command === 'G92' || position.E <= start.E || (position.X === start.X && position.Y === start.Y)) {
             continue;
         }
 
