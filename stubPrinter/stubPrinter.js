@@ -32,7 +32,26 @@ const net = require('net');
 //   STUB_MACHINE_STATUS=BUILDING_FROM_SD  machine status reported by M119
 const goSilentAfterMs = parseInt(process.env.STUB_GO_SILENT_AFTER_MS || '', 10);
 const stallUploadAtBytes = parseInt(process.env.STUB_STALL_UPLOAD_AT_BYTES || '', 10);
-const machineStatus = process.env.STUB_MACHINE_STATUS || 'READY';
+//   STUB_PRINT_SECONDS=120                how long a simulated print takes
+const printSeconds = parseFloat(process.env.STUB_PRINT_SECONDS || '120');
+
+// Saved files and the current print belong to the printer, not to a connection.
+const savedFiles = new Map();
+let print = null; // { fileName, size, elapsedMs, runningSince (null while paused) }
+
+const printElapsedMs = () =>
+    print.elapsedMs + (print.runningSince == null ? 0 : Date.now() - print.runningSince);
+
+// The print in progress, or null once its time is up.
+const currentPrint = () => {
+    if (print && printElapsedMs() >= printSeconds * 1000) {
+        print = null;
+    }
+    return print;
+};
+
+const getMachineStatus = () =>
+    process.env.STUB_MACHINE_STATUS || (currentPrint() ? 'BUILDING_FROM_SD' : 'READY');
 
 const server = net.createServer((socket) => {
     // 'command' while reading text gcode lines, 'receiving' while reading the
@@ -44,9 +63,6 @@ const server = net.createServer((socket) => {
 
     // State for the in-progress file transfer.
     let transfer = null;
-
-    // Last file successfully saved via M29, used to answer M23 size queries.
-    let lastSavedFile = null;
 
     // Whether this socket already sent a successful M601.
     let hasControl = false;
@@ -151,10 +167,7 @@ const server = net.createServer((socket) => {
                         console.error('<- M29: TRANSFER SIZE MISMATCH — received ' +
                             transfer.received.length + ' of ' + transfer.size + ' bytes');
                     }
-                    lastSavedFile = {
-                        fileName: transfer.fileName.replace(/^0:\/user\//, ''),
-                        size: transfer.received.length,
-                    };
+                    savedFiles.set(transfer.fileName.replace(/^0:\/user\//, ''), transfer.received.length);
                     server.emit('fileReceived', transfer);
                     transfer = null;
                 }
@@ -162,14 +175,48 @@ const server = net.createServer((socket) => {
                 respond('ok');
                 return;
             }
-            case 'M119':
+            case 'M119': {
+                const machineStatus = getMachineStatus();
+                const job = currentPrint();
+                const moveMode = job && job.runningSince == null ? 'PAUSED'
+                    : (machineStatus === 'READY' ? 'READY' : 'MOVING');
                 respond('CMD M119 Received.');
                 respond('Endstop: X-max:0 Y-max:0 Z-max:0');
                 respond('MachineStatus: ' + machineStatus);
-                respond('MoveMode: ' + (machineStatus === 'READY' ? 'READY' : 'MOVING'));
+                respond('MoveMode: ' + moveMode);
                 respond('Status: S:1 L:' + (lightOn ? '1' : '0') + ' J:0 F:0');
                 respond('LED: ' + (lightOn ? '1' : '0'));
-                respond('CurrentFile: ');
+                respond('CurrentFile: ' + (job ? job.fileName : ''));
+                respond('ok');
+                return;
+            }
+            case 'M27': {
+                const job = currentPrint();
+                const size = job ? job.size : 0;
+                const done = job ? Math.floor(size * printElapsedMs() / (printSeconds * 1000)) : 0;
+                respond('CMD M27 Received.');
+                respond('SD printing byte ' + done + '/' + size);
+                respond('ok');
+                return;
+            }
+            case 'M24':
+                if (currentPrint() && print.runningSince == null) {
+                    print.runningSince = Date.now();
+                }
+                respond('CMD M24 Received.');
+                respond('ok');
+                return;
+            case 'M25':
+                if (currentPrint()) {
+                    print.elapsedMs = printElapsedMs();
+                    print.runningSince = null;
+                }
+                respond('CMD M25 Received.');
+                respond('ok');
+                return;
+            case 'M26':
+                print = null;
+                respond('CMD M26 Received.');
                 respond('ok');
                 return;
             case 'M146':
@@ -207,8 +254,10 @@ const server = net.createServer((socket) => {
                 const requestedPath = parts.slice(1).join(' ');
                 const requestedName = requestedPath.replace(/^0:\/user\//, '');
                 respond('CMD M23 Received.');
-                if (lastSavedFile && lastSavedFile.fileName === requestedName) {
-                    respond('File opened: ' + lastSavedFile.fileName + ' Size: ' + lastSavedFile.size);
+                if (savedFiles.has(requestedName)) {
+                    const size = savedFiles.get(requestedName);
+                    print = { fileName: requestedName, size, elapsedMs: 0, runningSince: Date.now() };
+                    respond('File opened: ' + requestedName + ' Size: ' + size);
                     respond('File selected');
                 } else {
                     respond('File opened: ' + requestedName + ' Size: 0');

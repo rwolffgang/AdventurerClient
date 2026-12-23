@@ -9,6 +9,9 @@
   "license": "MIT",
   "repository": "https://github.com/rwolffgang/AdventurerClient",
   "main": "electronMain.js",
+  "bin": {
+    "adventurer": "cliDist/cli/cli.js"
+  },
   "build": {
     "appId": "io.github.rwolffgang.adventurerclient",
     "productName": "Adventurer Client",
@@ -59,7 +62,9 @@
   "scripts": {
     "ng": "ng",
     "postinstall": "install-app-deps",
-    "build": "tsc electronMain.ts --skipLibCheck && cross-env NODE_OPTIONS=--openssl-legacy-provider ng build --base-href ./",
+    "build:cli": "tsc -p tsconfig.cli.json",
+    "test:cli": "npm run build:cli && node --test ../stubPrinter/cli.test.js",
+    "build": "npm run build:cli && tsc electronMain.ts --skipLibCheck && cross-env NODE_OPTIONS=--openssl-legacy-provider ng build --base-href ./",
     "electron": "npm run build && electron .",
     "electron:dev": "concurrently -k -n serve,tsc,electron -c blue,yellow,green \"npm run ng:serve\" \"npm run electron:main:watch\" \"npm run electron:start:dev\"",
     "ng:serve": "cross-env NODE_OPTIONS=--openssl-legacy-provider ng serve --port 4200",

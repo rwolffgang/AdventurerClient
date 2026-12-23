@@ -91,6 +91,12 @@ export class CuraToFlashforge {
                 continue;
             }
 
+            // PrusaSlicer sets the units. The firmware only knows millimetres
+            // and has no G21.
+            if (/^G21\b/.test(line)) {
+                continue;
+            }
+
             if (CuraToFlashforge.MNoDecimal) {
                 const fixed = CuraToFlashforge.FixTemp(line);
                 if (fixed !== line) {

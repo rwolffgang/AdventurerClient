@@ -1,0 +1,20 @@
+{
+  "compilerOptions": {
+    "rootDir": "./electronApp",
+    "outDir": "./cliDist",
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "target": "es2018",
+    "lib": [
+      "es2018",
+      "dom"
+    ],
+    "types": [
+      "node"
+    ],
+    "skipLibCheck": true
+  },
+  "files": [
+    "electronApp/cli/cli.ts"
+  ]
+}

@@ -46,6 +46,8 @@ Source lives under `src/`. The Electron main process entry is `src/electronMain.
 - **`printerSdk/machineCommands.ts`** — G-code command identifiers (`M119`, `M28`, `M29`, `M23`, etc.).
 - **`angularApp/services/printerService.ts`** — Injectable service used by UI components; manages connection lifecycle, polling suspend during transfer, upload file naming, and transfer progress state.
 - **`printerSdk/curaToFlashforge.ts`** — Rewrites Cura G-code into the subset the Adventurer firmware understands.
+- **`printerSdk/printFiles.ts`** — Which files can be printed and what they are called on the printer.
+- **`cli/cli.ts`** — The `adventurer` command. Uses the printer SDK directly in Node.js; `cli/nodeShim.ts` stands in for the Electron window. Connects anew for each command.
 - **`stubPrinter/stubPrinter.js`** — Local fake printer for development without hardware.
 
 ## Printer Network Protocol
@@ -61,6 +63,7 @@ Communication uses a single persistent TCP connection on **port 8899**. Commands
 | `~M115` | Firmware and machine info |
 | `~M119` | Endstop and machine status |
 | `~M105` | Nozzle and bed temperatures (Adventurer III Pro returns `T0:24/0 B:14/0`) |
+| `~M27` | Print progress, for example `SD printing byte 1234/56789` |
 | `~M23 0:/user/<file>` | Start printing a file on internal storage |
 | `~M24` / `~M25` / `~M26` | Resume / pause / stop print |
 
@@ -113,8 +116,8 @@ The `GcodeToGx` class (`printerSdk/gcodeToGx.ts`) wraps plain G-code when needed
 | `0x00` | Magic string `xgcode 1.0\n` + padding |
 | `0x10` | Bitmap offset (58) |
 | `0x14` / `0x18` | G-code offset for tool 0 and tool 1 |
-| `0x1c` | Print time in seconds (from `;TIME:` in G-code header) |
-| `0x20` | Filament used in cm (from `;Filament used:` comment) |
+| `0x1c` | Print time in seconds (from Cura's `;TIME:` or PrusaSlicer's `; estimated printing time`) |
+| `0x20` | Filament used in cm (from Cura's `;Filament used:` or PrusaSlicer's `; filament used [mm]`) |
 | `0x3a` | 80×60 24 bpp BMP thumbnail (flat grey placeholder) |
 | After header | Raw G-code body |
 

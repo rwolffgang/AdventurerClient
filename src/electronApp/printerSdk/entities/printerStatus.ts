@@ -25,6 +25,11 @@ export class PrinterStatus implements IPrinterResponse
      public LightOn: boolean | null;
 
      /**
+      * The file being printed, or an empty string.
+      */
+     public CurrentFile = '';
+
+     /**
       * Initializes a new instance of the PrinterStatus class.
       * @param responses The responses sent from the printer after the endstop status was requested.
       */
@@ -38,6 +43,7 @@ export class PrinterStatus implements IPrinterResponse
          // MoveMode: READY
          // Status: S:0 L:0 J:0 F:0
          // LED: 1
+         // CurrentFile: Part.gx
          // ok
          let statusLight: boolean | null = null;
          let ledLight: boolean | null = null;
@@ -58,6 +64,10 @@ export class PrinterStatus implements IPrinterResponse
 
                      case 'status':
                          statusLight = PrinterStatus.ParseStatusLight(parts[1]);
+                         break;
+
+                     case 'currentfile':
+                         this.CurrentFile = parts[1].trim();
                          break;
 
                      case 'led':

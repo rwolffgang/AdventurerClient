@@ -8,7 +8,7 @@ import { PrinterCamera } from './printerCamera'
 import { PrinterStatus, FirmwareVersionResponse, TemperatureResponse, IPrinterResponse, TextCommandResponse } from './entities';
 import { MachineCommands } from './machineCommands';
 import { PromiseWithProgress } from '../core/PromiseWithProgress'
-import { ErrorLogger } from 'electronApp/core';
+import { ErrorLogger } from '../core';
 
 /**
  * Represents the printer.
@@ -303,6 +303,22 @@ export class Printer {
         return this.RunExclusiveWithSuppressedProtocolLogging(async () => {
             this.ValidatePrinterReady();
             return this.QueryStatusAsync<TemperatureResponse>(MachineCommands.GetTemperature);
+        });
+    }
+
+    /**
+     * Gets how much of the current print file has been printed, in percent, or
+     * null if the printer doesn't report it.
+     */
+    GetPrintProgressAsync(): Promise<number | null> {
+        return this.RunExclusiveWithSuppressedProtocolLogging(async () => {
+            this.ValidatePrinterReady();
+            const response = await this.QueryStatusAsync<TextCommandResponse>(MachineCommands.GetPrintProgress);
+
+            // Example: SD printing byte 1234/56789
+            const match = response.Lines.join('\n').match(/printing byte\s+(\d+)\s*\/\s*(\d+)/i);
+            const total = match == null ? 0 : parseInt(match[2], 10);
+            return total > 0 ? Math.min(100, Math.floor(parseInt(match[1], 10) / total * 100)) : null;
         });
     }
 

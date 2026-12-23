@@ -40,11 +40,8 @@ export class GcodeToGx {
             return gcode;
         }
 
-        const meta = gcode.toString('latin1', 0, Math.min(gcode.length, 4096));
-        const timeMatch = meta.match(/;TIME:(\d+)/);
-        const printTime = timeMatch ? parseInt(timeMatch[1], 10) : 0;
-        const filMatch = meta.match(/;Filament used:\s*([\d.]+)\s*m/i);
-        const filamentCm = filMatch ? Math.round(parseFloat(filMatch[1]) * 100) : 0;
+        const printTime = GcodeToGx.ReadPrintTimeSeconds(gcode);
+        const filamentCm = GcodeToGx.ReadFilamentCentimetres(gcode);
 
         const bmp = GcodeToGx.BuildThumbnail();
         const bitmapOffset = 58;
@@ -60,6 +57,43 @@ export class GcodeToGx {
         // 0x24..0x39 left as zeros - the printer accepts them.
 
         return Buffer.concat([header, bmp, gcode]);
+    }
+
+    /**
+     * Reads the estimated print time. Cura writes it at the top of the file,
+     * PrusaSlicer near the end, for example "1d 2h 3m 4s".
+     */
+    private static ReadPrintTimeSeconds(gcode: Buffer): number {
+        const cura = GcodeToGx.ReadStart(gcode).match(/;TIME:(\d+)/);
+        if (cura) {
+            return parseInt(cura[1], 10);
+        }
+
+        const prusa = GcodeToGx.ReadEnd(gcode).match(/; estimated printing time \(normal mode\) = (.+)/);
+        const secondsPerUnit: { [unit: string]: number } = { d: 86400, h: 3600, m: 60, s: 1 };
+        return (prusa ? prusa[1].match(/\d+[dhms]/g) ?? [] : [])
+            .reduce((sum, part) => sum + parseInt(part, 10) * secondsPerUnit[part.slice(-1)], 0);
+    }
+
+    /**
+     * Reads the filament length, from the same places as the print time.
+     */
+    private static ReadFilamentCentimetres(gcode: Buffer): number {
+        const cura = GcodeToGx.ReadStart(gcode).match(/;Filament used:\s*([\d.]+)\s*m/i);
+        if (cura) {
+            return Math.round(parseFloat(cura[1]) * 100);
+        }
+
+        const prusa = GcodeToGx.ReadEnd(gcode).match(/; filament used \[mm\] = ([\d.]+)/);
+        return prusa ? Math.round(parseFloat(prusa[1]) / 10) : 0;
+    }
+
+    private static ReadStart(gcode: Buffer): string {
+        return gcode.toString('latin1', 0, Math.min(gcode.length, 4096));
+    }
+
+    private static ReadEnd(gcode: Buffer): string {
+        return gcode.toString('latin1', Math.max(0, gcode.length - 65536));
     }
 
     /**

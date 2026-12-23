@@ -34,6 +34,11 @@ export class MachineCommands
     static readonly GetTemperature = 'M105';
         
     /**
+     * The get print progress command.
+     */
+    static readonly GetPrintProgress = 'M27';
+
+    /**
      * The stop printing command
      */
     static readonly StopPrinting = 'M26'

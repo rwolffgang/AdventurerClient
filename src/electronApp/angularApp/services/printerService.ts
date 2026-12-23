@@ -4,6 +4,7 @@ import { PrinterStatus, TemperatureResponse, FirmwareVersionResponse } from '../
 import { Printer } from '../../printerSdk/printer';
 import { PrinterTimeoutError } from '../../printerSdk/printerResponseReader';
 import { PrinterCamera } from '../../printerSdk/printerCamera';
+import { GetUnsupportedFileMessage, SanitizeUploadFileName } from '../../printerSdk/printFiles';
 import { ErrorLogger, EventDispatcher } from '../../core';
 import { DataSaver } from '../../core/dataSaver';
 
@@ -12,51 +13,6 @@ const fs = window.require('fs');
 
 /** Milliseconds to wait for in-flight polls to finish before a file transfer. */
 const pollingDrainTimeoutMilliseconds = 10000;
-
-/**
- * Builds a printer-safe upload file name. Names that look like G-code commands
- * (for example "M92 Grip") can confuse the firmware during M28/M29.
- * Other names keep their original spelling, including spaces.
- */
-function SanitizeUploadFileName(baseName: string): string {
-	if (/^M\d/i.test(baseName)) {
-		const name = baseName.replace(/\s+/g, '_').replace(/[^\w.-]/g, '_');
-		return 'file_' + name + '.gx';
-	}
-
-	return baseName + '.gx';
-}
-
-/** Sliced print files the printer accepts (all are uploaded as .gx). */
-const printableExtensions = ['.gcode', '.g', '.gx'];
-
-/** 3D model formats that have to be sliced before they can be printed. */
-const modelExtensions = ['.stl', '.3mf', '.obj', '.amf', '.step', '.stp'];
-
-/**
- * True if the file is sliced G-code the printer can print.
- */
-function IsPrintableFile(filePath: string): boolean {
-	return printableExtensions.includes(path.extname(filePath).toLowerCase());
-}
-
-/**
- * Explains why a file cannot be sent to the printer, or returns null if it can.
- */
-function GetUnsupportedFileMessage(filePath: string): string | null {
-	if (IsPrintableFile(filePath)) {
-		return null;
-	}
-
-	const displayName = path.basename(filePath);
-	if (modelExtensions.includes(path.extname(filePath).toLowerCase())) {
-		return '"' + displayName + '" is a 3D model, not a print file. '
-			+ 'Slice it in Cura first, then drop the .gcode file here.';
-	}
-
-	return '"' + displayName + '" can\'t be printed. '
-		+ 'Only sliced .gcode, .g and .gx files can be sent to the printer.';
-}
 
 /**
  * Injectable Printer service for communicating with printers.
