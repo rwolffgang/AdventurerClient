@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-import { userDataPath } from './nodeShim';
+import './nodeShim';
 import * as fs from 'fs';
 import * as path from 'path';
+import { LastPrinter } from '../core/lastPrinter';
 import { Printer } from '../printerSdk/printer';
 import { PrinterTimeoutError } from '../printerSdk/printerResponseReader';
 import { GetUnsupportedFileMessage, SanitizeUploadFileName } from '../printerSdk/printFiles';
@@ -36,7 +37,8 @@ Other
   send <command>           Send a raw G-code or M-code command, e.g. send "M503"
 
 Options
-  --printer <address>      Printer to use (else ADVENTURER_PRINTER, else the one from "use")
+  --printer <address>      Printer to use (else ADVENTURER_PRINTER, else the last one
+                           connected to, with "use" or in the desktop app)
   --wait                   With print and print-stored: also wait until the print has ended
   --timeout <minutes>      Give up waiting after this long (default: no limit)
   --help                   Show this help
@@ -66,8 +68,6 @@ const exitCodes: { [code: string]: number } = {
     in_use: 4,
     timeout: 5,
 };
-
-const settingsFilePath = path.join(userDataPath, 'cli.json');
 
 /** How long to wait for the printer to report that a print has started. */
 const startConfirmationMilliseconds = 90000;
@@ -133,20 +133,12 @@ function GetErrorCode(error: any): string {
     return 'failed';
 }
 
-function ReadSavedAddress(): string | undefined {
-    try {
-        return JSON.parse(fs.readFileSync(settingsFilePath, 'utf8')).printer;
-    } catch {
-        return undefined;
-    }
-}
-
 function GetPrinterAddress(options: CliOptions): string {
-    const address = options.printer || process.env.ADVENTURER_PRINTER || ReadSavedAddress();
+    const address = options.printer || process.env.ADVENTURER_PRINTER || LastPrinter.Read();
     if (!address) {
         throw new CliError(
             'usage',
-            'No printer set. Run "adventurer use <address>" once, or pass --printer <address>.');
+            'No printer set. Connect in the desktop app or run "adventurer use <address>" once, or pass --printer <address>.');
     }
 
     return address;
@@ -435,8 +427,7 @@ const commands: { [name: string]: Command } = {
         arguments: ['address'],
         run: async address => {
             const info = await WithPrinterAsync(address, printer => printer.GetFirmwareVersionAsync());
-            fs.mkdirSync(userDataPath, { recursive: true });
-            fs.writeFileSync(settingsFilePath, JSON.stringify({ printer: address }, null, 2) + '\n');
+            LastPrinter.Save(address);
             return { printer: address, model: info.MachineType, name: info.MachineName };
         },
     },

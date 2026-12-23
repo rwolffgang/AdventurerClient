@@ -3,6 +3,7 @@ import { PrinterService } from '../../services/printerService';
 import { ErrorLogger } from '../../../core/errorLogger';
 import { FormControl, Validators } from '@angular/forms';
 import { DataSaver } from '../../../core/dataSaver';
+import { LastPrinter } from '../../../core/lastPrinter';
 
 /**
  * The connect form component, shown when not connected to a printer.
@@ -138,11 +139,24 @@ export class ConnectFormComponent implements OnInit, AfterViewInit {
       await this.printerService.ConnectAsync(address);
       DataSaver.SaveLastIP(address);
       DataSaver.SetSkipAutoConnect(false);
+      this.ShareAddress(address);
     } catch (error) {
       this.isError = true;
       ErrorLogger.NonFatalError(error);
     } finally {
       this.isConnecting = false;
+    }
+  }
+
+  /**
+   * Lets the command line tool use the same printer. The app works without
+   * this, so a failure is only logged.
+   */
+  private ShareAddress(address: string): void {
+    try {
+      LastPrinter.Save(address);
+    } catch (error) {
+      ErrorLogger.NonFatalError(error);
     }
   }
 

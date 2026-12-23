@@ -98,10 +98,9 @@ npm run build:cli
 npm link
 ```
 
-Then set the printer once and print:
+The command uses the printer the app last connected to. Without the app, set it once with `adventurer use <address>`, for example `adventurer use 192.168.1.50`. Then print:
 
 ```bash
-adventurer use 192.168.1.50
 adventurer snapshot bed.jpg
 adventurer print part.gcode --wait
 ```

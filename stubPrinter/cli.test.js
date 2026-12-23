@@ -69,6 +69,22 @@ test('needs a printer address, then remembers it', async () => {
     assert.equal(status.json.bed.target, 0);
 });
 
+test('uses the printer the desktop app last connected to', async () => {
+    const file = fs.readdirSync(folder, { recursive: true }).find(name => name.endsWith('last-printer.json'));
+    const filePath = path.join(folder, file);
+    const saved = fs.readFileSync(filePath, 'utf8');
+
+    // What the app writes after connecting.
+    fs.writeFileSync(filePath, JSON.stringify({ printer: 'localhost' }));
+    assert.equal((await run('status')).json.printer, 'localhost');
+
+    // A damaged file counts as no printer.
+    fs.writeFileSync(filePath, '{');
+    assert.equal((await run('status')).json.error.code, 'usage');
+
+    fs.writeFileSync(filePath, saved);
+});
+
 test('rejects wrong usage and unprintable files', async () => {
     for (const args of [['nope'], ['print'], ['print', 'a', 'b'], ['status', '--nope'], ['light', 'blue'],
         ['send', 'hello'], ['send', 'M105\n~M26'], ['wait', '--timeout', 'soon']]) {
