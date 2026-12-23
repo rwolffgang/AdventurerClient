@@ -2,6 +2,7 @@ import { Injectable } from '@angular/core';
 import { IPrinterService, IsTransferBusy, TransferFileStatus, TransferState } from './iPrinterService';
 import { PrinterStatus, TemperatureResponse, FirmwareVersionResponse } from '../../printerSdk/entities';
 import { Printer } from '../../printerSdk/printer';
+import { PrinterTimeoutError } from '../../printerSdk/printerResponseReader';
 import { PrinterCamera } from '../../printerSdk/printerCamera';
 import { ErrorLogger, EventDispatcher } from '../../core';
 import { DataSaver } from '../../core/dataSaver';
@@ -163,6 +164,12 @@ export class PrinterService implements IPrinterService {
 			catch (e) {
 				// Ignore failures from a connection that has since been replaced.
 				if (printer !== this.printer || this.pollingSuspended) {
+					return;
+				}
+
+				// The printer was busy (for example starting a print) but the
+				// connection is still up: try again on the next beat.
+				if (e instanceof PrinterTimeoutError && printer.IsConnected) {
 					return;
 				}
 

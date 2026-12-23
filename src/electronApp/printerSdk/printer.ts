@@ -96,6 +96,19 @@ export class Printer {
     private readonly statusTimeoutMilliseconds = 10000;
 
     /**
+     * How long the printer may send nothing at all before a missed status
+     * reply counts as a dead connection. The printer goes quiet for 10–15 s
+     * right after M23 while it starts a print, so a single missed reply is
+     * not enough to give up on it.
+     */
+    private readonly deadConnectionSilenceMilliseconds = 60000;
+
+    /**
+     * When the printer last sent any data (Date.now() milliseconds).
+     */
+    private lastDataReceivedAt = 0;
+
+    /**
      * Default time to wait for a command acknowledgement.
      */
     private readonly commandTimeoutMilliseconds = 60000;
@@ -184,6 +197,7 @@ export class Printer {
             });
 
             this.printerConnection.on('data', data => {
+                this.lastDataReceivedAt = Date.now();
                 const text = Buffer.isBuffer(data) ? data.toString('latin1') : String(data);
                 if (!this.protocolLoggingSuppressed) {
                     ErrorLogger.LogFromPrinter(text);
@@ -197,6 +211,7 @@ export class Printer {
                     this.printerConnection.setNoDelay(true);
                     this.responseReader = new PrinterResponseReader(this.printerConnection);
                     this.isConnected = true;
+                    this.lastDataReceivedAt = Date.now();
 
                     await this.TakeControlAsync();
                     await this.GetPrinterStatusAsync();
@@ -556,19 +571,37 @@ export class Printer {
     }
 
     /**
-     * Sends a status, info or temperature query. The printer answers these
-     * within a second, so if it doesn't answer in time the connection is dead
+     * Whether the connection to the printer is currently up.
+     */
+    get IsConnected(): boolean {
+        return this.isConnected === true;
+    }
+
+    /**
+     * Sends a status, info or temperature query. If the printer doesn't answer
+     * in time and hasn't sent anything for a long while, the connection is dead
      * even though the socket is still open (Wi-Fi drop, power cut). Close it,
      * so queued commands fail at once and the app can offer to reconnect.
+     * A missed reply from a printer that was talking recently (for example
+     * while it starts a print) just fails this query.
      */
     private async QueryStatusAsync<T extends IPrinterResponse>(commandId: string): Promise<T> {
         try {
             return await this.SendAndWaitForResponseAsync<T>('~' + commandId, commandId, this.statusTimeoutMilliseconds);
         } catch (error) {
             if (error instanceof PrinterTimeoutError && this.isConnected) {
-                ErrorLogger.Trace('No answer to ' + commandId + ', closing the connection');
-                this.HandleConnectionLost(error);
-                this.printerConnection.destroy();
+                const silenceMilliseconds = Date.now() - this.lastDataReceivedAt;
+                if (silenceMilliseconds >= this.deadConnectionSilenceMilliseconds) {
+                    ErrorLogger.Trace(
+                        'No answer to ' + commandId + ' and nothing from the printer for '
+                        + Math.round(silenceMilliseconds / 1000) + ' s, closing the connection');
+                    this.HandleConnectionLost(error);
+                    this.printerConnection.destroy();
+                } else {
+                    ErrorLogger.Trace(
+                        'No answer to ' + commandId + ' (printer silent for '
+                        + Math.round(silenceMilliseconds / 1000) + ' s), keeping the connection');
+                }
             }
 
             throw error;
