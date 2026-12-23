@@ -28,6 +28,7 @@ This project is based on [**AdventurerClientJS** by Andy Bradford](https://githu
 - Live camera view (optional, in Settings)
 - Recent prints list for quick reprints
 - Reconnects to the last printer on launch
+- Command line tool for scripts and AI agents
 - Settings panel for sending raw G-code/M-code commands to the printer and opening the log file
 
 ## Supported printers
@@ -86,6 +87,29 @@ npm run distlinux   # AppImage and .deb
 
 For development with live reload, run `npm run electron:dev`.
 
+## Command line and AI agents
+
+The `adventurer` command does what the app does, without the window: status, camera snapshot, upload, print, pause, resume, stop, light and raw commands. It prints JSON, so scripts and AI agents can use it. Install it from the source folder:
+
+```bash
+cd src
+npm install
+npm run build:cli
+npm link
+```
+
+Then set the printer once and print:
+
+```bash
+adventurer use 192.168.1.50
+adventurer snapshot bed.jpg
+adventurer print part.gcode --wait
+```
+
+`adventurer --help` lists every command, the output format and the exit codes. To let an agent print, tell it to run that first. It includes the checks to make when nobody is near the printer, above all that the bed is empty, which the printer can't tell.
+
+`print` and `upload` refuse to run unless the printer is idle. They also refuse files that reach beyond the build volume; `adventurer check <file>` shows what a file will do. The command uses the same connection as the app, so if the printer reports that another app has control, disconnect the app and try again.
+
 ## Releasing
 
 Pushing a version tag builds the Windows installer and both macOS disk images on GitHub Actions and attaches them to a GitHub release for that tag. The tag sets the app version, so `package.json` doesn't need to be bumped first:
@@ -105,7 +129,9 @@ A fake printer is included for development without hardware. It speaks the same 
 node stubPrinter/stubPrinter.js
 ```
 
-Then connect the app to `localhost`.
+Then connect the app to `localhost`, or run `adventurer status --printer localhost`. A simulated print takes two minutes; set `STUB_PRINT_SECONDS` to change that.
+
+`npm run test:cli` (in `src`) tests the command line tool against the fake printer.
 
 ## Logs
 
