@@ -16,7 +16,7 @@ const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'adventurer-cli-'));
 const gcodePath = path.join(folder, 'My Part.gcode');
 
 // Keep settings and logs out of the real app's data folder.
-const environment = { ...process.env, HOME: folder, APPDATA: folder, XDG_CONFIG_HOME: folder };
+const environment = { ...process.env, HOME: folder, APPDATA: folder, XDG_CONFIG_HOME: folder, ADVENTURER_WAIT_POLL_MS: '500' };
 delete environment.ADVENTURER_PRINTER;
 
 let stub;
@@ -240,7 +240,7 @@ test('prints a stored file and waits for the end', async () => {
     assert.match(result.stderr, /printing: \d+ %/);
 });
 
-test('waits on one connection and leaves control to other commands', async () => {
+test('watches the camera while waiting instead of asking the printer', async () => {
     assert.equal((await run('print', gcodePath)).exitCode, 0);
     const before = connections;
     const waiting = run('wait');
@@ -250,8 +250,19 @@ test('waits on one connection and leaves control to other commands', async () =>
     const result = await waiting;
     assert.equal(result.exitCode, 0);
     assert.equal(result.json.wasPrinting, true);
-    // One for wait, however often it checked, and one for status.
-    assert.equal(connections - before, 2);
+    // Two for wait, at the start and at the end, and one for status.
+    assert.equal(connections - before, 3);
+});
+
+test('reports a printer that accepts connections but does not answer', async () => {
+    await stopStub();
+    await startStub({ STUB_PRINT_SECONDS: '60', STUB_GO_SILENT_AFTER_MS: '1' });
+    // Nothing prints and nothing answers: the error is reported, not "still running".
+    const result = await run('wait', '--timeout', '0.01');
+    assert.equal(result.exitCode, 5);
+    assert.doesNotMatch(result.json.error.message, /still running/);
+    await stopStub();
+    await startStub({ STUB_PRINT_SECONDS: '12' });
 });
 
 test('says that the camera is off when the printer refuses the connection', async (t) => {

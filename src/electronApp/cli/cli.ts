@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 import './nodeShim';
 import * as fs from 'fs';
+import * as net from 'net';
 import * as path from 'path';
 import { LastPrinter } from '../core/lastPrinter';
 import { Printer } from '../printerSdk/printer';
+import { PrinterCamera } from '../printerSdk/printerCamera';
 import { PrinterTimeoutError } from '../printerSdk/printerResponseReader';
 import { GetUnsupportedFileMessage, SanitizeUploadFileName } from '../printerSdk/printFiles';
 import { FitsBuildVolume, ReadGcodeInfo } from './gcodeInfo';
@@ -72,16 +74,18 @@ const exitCodes: { [code: string]: number } = {
 /** How long to wait for the printer to report that a print has started. */
 const startConfirmationMilliseconds = 90000;
 
-/** How often to check on a print while waiting for it to end. */
-const waitPollMilliseconds = 10000;
+/**
+ * How often to look whether the camera is on while waiting for a print to end.
+ * Tests set a shorter time.
+ */
+const waitPollMilliseconds = parseInt(process.env.ADVENTURER_WAIT_POLL_MS || '', 10) || 60000;
 
 /**
- * How long to wait before connecting again after the connection was lost while
- * waiting for a print. The printer stops accepting connections after a few
- * thousand ("create working thread fail") until it is restarted, so a long
- * print must not use one for every check.
+ * How often to ask for the status while waiting, with the camera on and off. The
+ * printer doesn't cope with being asked every few seconds for hours: it has
+ * refused new connections and has stopped answering during a print.
  */
-const waitReconnectMilliseconds = 60000;
+const waitStatusMilliseconds = { cameraOn: 30 * 60000, cameraOff: 5 * 60000 };
 
 /**
  * How long to wait before asking again for control of the printer. The first
@@ -391,76 +395,87 @@ function GetWaitDeadline(options: CliOptions): number {
 }
 
 /**
- * Waits until nothing is printing any more. Connects anew for every check, so
- * pause, stop and the other commands keep working in the meantime.
+ * Whether the camera is on, which it only is during a print. Finds out by
+ * connecting to it, so the part of the printer that takes commands isn't involved.
  */
+function IsCameraOnAsync(address: string): Promise<boolean> {
+    return new Promise((resolve, reject) => {
+        const { hostname, port } = new URL(new PrinterCamera(address).GetStreamAddress());
+        const socket = net.connect(parseInt(port, 10), hostname);
+        socket.setTimeout(8000, () => socket.destroy(new Error('Could not reach the printer at ' + address + ' (timed out).')));
+        socket.on('connect', () => {
+            socket.destroy();
+            resolve(true);
+        });
+        socket.on('error', (error: any) => error.code === 'ECONNREFUSED' ? resolve(false) : reject(error));
+    });
+}
+
 /**
- * Waits until nothing is printing any more. Keeps one connection open for the
- * whole time, but has control only during each check, so other commands work.
+ * Waits until nothing is printing any more. Watches the camera and asks for the
+ * status only at the start, when the camera is off and once in a while.
  */
 async function WaitForPrintEndAsync(address: string, deadline: number): Promise<object> {
-    let printer: Printer | null = null;
     let file: string | null = null;
-    let lastProgress: number | null = null;
-    let lastLogged = '';
     let sawPrint = false;
+    let cameraOn = false;
+    let nextStatusAt = 0;
     let lastContactAt = Date.now();
     let lastError: any = null;
 
     for (;;) {
-        let pause = waitPollMilliseconds;
         try {
-            if (printer?.IsConnected) {
-                await printer.TakeControlAsync(false);
-            } else {
-                printer?.Disconnect();
-                printer = new Printer(address);
-                await printer.ConnectAsync(false);
+            const cameraWasOn = cameraOn;
+            cameraOn = false;
+            cameraOn = await IsCameraOnAsync(address);
+            if (cameraOn) {
+                sawPrint = true;
+                lastContactAt = Date.now();
+                lastError = null;
+            } else if (cameraWasOn) {
+                nextStatusAt = 0;
             }
 
-            const state = await GetStateAsync(printer);
-            lastProgress = await GetProgressAsync(printer, state) ?? lastProgress;
-            await ReleaseControlAsync(printer);
-            lastContactAt = Date.now();
-            lastError = null;
+            if (Date.now() >= nextStatusAt) {
+                const { state, progress } = await WithPrinterAsync(address, async printer => {
+                    const current = await GetStateAsync(printer);
+                    return { state: current, progress: await GetProgressAsync(printer, current) };
+                });
+                lastContactAt = Date.now();
+                lastError = null;
 
-            // Finished prints can stay "completed" until someone confirms them at the printer.
-            if (state.state === 'idle' || state.machineStatus === 'BUILDING_COMPLETED') {
-                printer.Disconnect();
-                return { state: state.state, wasPrinting: sawPrint, file, lastProgress };
-            }
+                // Finished prints can stay "completed" until someone confirms them at the printer.
+                if (state.state === 'idle' || state.machineStatus === 'BUILDING_COMPLETED') {
+                    return { state: state.state, wasPrinting: sawPrint, file };
+                }
 
-            sawPrint = true;
-            file = state.file ?? file;
-            const message = state.state + (lastProgress == null ? '' : ': ' + lastProgress + ' %');
-            if (message !== lastLogged) {
-                LogProgress(message);
-                lastLogged = message;
+                sawPrint = true;
+                file = state.file ?? file;
+                nextStatusAt = Date.now() + (cameraOn ? waitStatusMilliseconds.cameraOn : waitStatusMilliseconds.cameraOff);
+                LogProgress(state.state + (progress == null ? '' : ': ' + progress + ' %'));
             }
         } catch (error) {
-            if (GetErrorCode(error) === 'in_use') {
-                // Asking more often would keep alive the control of an app that is gone.
-                pause = controlRetryDelaysMilliseconds[1];
+            LogProgress('No answer from the printer: ' + error.message);
+            if (cameraOn) {
+                // It is still printing, so the status can wait.
+                nextStatusAt = Date.now() + waitStatusMilliseconds.cameraOff;
             } else {
-                printer?.Disconnect();
-                pause = waitReconnectMilliseconds;
+                lastError = error;
+                if (Date.now() - lastContactAt > waitOutageMilliseconds) {
+                    throw sawPrint && GetErrorCode(error) === 'timeout'
+                        ? new CliError('timeout', 'The camera went off and the printer doesn\'t answer. It may be frozen, so someone should look at it.')
+                        : error;
+                }
             }
-            if (Date.now() - lastContactAt > waitOutageMilliseconds) {
-                printer?.Disconnect();
-                throw error;
-            }
-            lastError = error;
-            LogProgress('No answer from the printer, trying again: ' + error.message);
         }
 
         if (Date.now() >= deadline) {
-            printer?.Disconnect();
             if (lastError != null) {
                 throw lastError;
             }
             throw new CliError('timeout', 'The print is still running. Waiting stopped, the print continues.');
         }
-        await Delay(Math.max(0, Math.min(pause, deadline - Date.now())));
+        await Delay(Math.max(0, Math.min(waitPollMilliseconds, deadline - Date.now())));
     }
 }
 

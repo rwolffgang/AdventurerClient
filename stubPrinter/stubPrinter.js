@@ -323,6 +323,17 @@ const server = net.createServer((socket) => {
     });
 });
 
+// Like on the real printer, the camera's port is only open during a print.
+const camera = net.createServer((socket) => socket.on('error', () => { /* client disconnected */ }));
+camera.on('error', () => { /* port 8080 is in use */ });
+setInterval(() => {
+    if (currentPrint() && !camera.listening) {
+        camera.listen(8080, '127.0.0.1');
+    } else if (!currentPrint() && camera.listening) {
+        camera.close();
+    }
+}, 200).unref();
+
 server.listen(8899, '127.0.0.1', () => {
     console.log('Stub printer listening on 127.0.0.1:8899 (raw M28 protocol)');
 });
