@@ -20,6 +20,7 @@ const environment = { ...process.env, HOME: folder, APPDATA: folder, XDG_CONFIG_
 delete environment.ADVENTURER_PRINTER;
 
 let stub;
+let connections = 0;
 
 const run = (...args) => new Promise((resolve) => {
     const child = spawn(process.execPath, [cliPath, ...args], { env: environment });
@@ -37,7 +38,12 @@ const run = (...args) => new Promise((resolve) => {
 
 const startStub = (variables) => new Promise((resolve, reject) => {
     stub = spawn(process.execPath, [path.join(__dirname, 'stubPrinter.js')], { env: { ...process.env, ...variables } });
-    stub.stdout.on('data', (d) => String(d).includes('listening') && resolve());
+    stub.stdout.on('data', (d) => {
+        connections += String(d).split('Client connected').length - 1;
+        if (String(d).includes('listening')) {
+            resolve();
+        }
+    });
     stub.on('exit', () => reject(new Error('The fake printer stopped. Is port 8899 in use?')));
 });
 
@@ -232,6 +238,20 @@ test('prints a stored file and waits for the end', async () => {
     assert.equal(result.json.state, 'idle');
     assert.equal(result.json.wasPrinting, true);
     assert.match(result.stderr, /printing: \d+ %/);
+});
+
+test('waits on one connection and leaves control to other commands', async () => {
+    assert.equal((await run('print', gcodePath)).exitCode, 0);
+    const before = connections;
+    const waiting = run('wait');
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    assert.equal((await run('status')).json.state, 'printing');
+
+    const result = await waiting;
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.json.wasPrinting, true);
+    // One for wait, however often it checked, and one for status.
+    assert.equal(connections - before, 2);
 });
 
 test('says that the camera is off when the printer refuses the connection', async (t) => {

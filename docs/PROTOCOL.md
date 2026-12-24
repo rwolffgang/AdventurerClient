@@ -71,6 +71,8 @@ On v2.x firmware the client sends `~M601 S1` immediately after connecting. The p
 
 Control belongs to the printer, not to the connection: it lasts about 15 seconds longer than a connection that is closed without `~M602`, every refused `~M601` in that time starts the 15 seconds again, and `~M602` releases it even when another connection has it. The app uses that to take over after a reconnect. The `adventurer` command releases control when it is done and doesn't take it from others, except for `stop`.
 
+Reuse connections. After about 3,400 of them within ten hours the printer answered every new one with `create working thread fail, goodbye` and stopped sending camera pictures.
+
 ### File upload sequence (Adventurer III Pro, firmware v2.x)
 
 This sequence was verified against a real Adventurer III Pro (firmware v2.0.9).

@@ -76,6 +76,14 @@ const startConfirmationMilliseconds = 90000;
 const waitPollMilliseconds = 10000;
 
 /**
+ * How long to wait before connecting again after the connection was lost while
+ * waiting for a print. The printer stops accepting connections after a few
+ * thousand ("create working thread fail") until it is restarted, so a long
+ * print must not use one for every check.
+ */
+const waitReconnectMilliseconds = 60000;
+
+/**
  * How long to wait before asking again for control of the printer. The first
  * time another command may just be finishing. The second time an app may have
  * gone without releasing control: the printer then frees itself after about
@@ -386,7 +394,12 @@ function GetWaitDeadline(options: CliOptions): number {
  * Waits until nothing is printing any more. Connects anew for every check, so
  * pause, stop and the other commands keep working in the meantime.
  */
+/**
+ * Waits until nothing is printing any more. Keeps one connection open for the
+ * whole time, but has control only during each check, so other commands work.
+ */
 async function WaitForPrintEndAsync(address: string, deadline: number): Promise<object> {
+    let printer: Printer | null = null;
     let file: string | null = null;
     let lastProgress: number | null = null;
     let lastLogged = '';
@@ -395,17 +408,25 @@ async function WaitForPrintEndAsync(address: string, deadline: number): Promise<
     let lastError: any = null;
 
     for (;;) {
+        let pause = waitPollMilliseconds;
         try {
-            const state = await WithPrinterAsync(address, async printer => {
-                const current = await GetStateAsync(printer);
-                lastProgress = await GetProgressAsync(printer, current) ?? lastProgress;
-                return current;
-            });
+            if (printer?.IsConnected) {
+                await printer.TakeControlAsync(false);
+            } else {
+                printer?.Disconnect();
+                printer = new Printer(address);
+                await printer.ConnectAsync(false);
+            }
+
+            const state = await GetStateAsync(printer);
+            lastProgress = await GetProgressAsync(printer, state) ?? lastProgress;
+            await ReleaseControlAsync(printer);
             lastContactAt = Date.now();
             lastError = null;
 
             // Finished prints can stay "completed" until someone confirms them at the printer.
             if (state.state === 'idle' || state.machineStatus === 'BUILDING_COMPLETED') {
+                printer.Disconnect();
                 return { state: state.state, wasPrinting: sawPrint, file, lastProgress };
             }
 
@@ -417,7 +438,15 @@ async function WaitForPrintEndAsync(address: string, deadline: number): Promise<
                 lastLogged = message;
             }
         } catch (error) {
+            if (GetErrorCode(error) === 'in_use') {
+                // Asking more often would keep alive the control of an app that is gone.
+                pause = controlRetryDelaysMilliseconds[1];
+            } else {
+                printer?.Disconnect();
+                pause = waitReconnectMilliseconds;
+            }
             if (Date.now() - lastContactAt > waitOutageMilliseconds) {
+                printer?.Disconnect();
                 throw error;
             }
             lastError = error;
@@ -425,12 +454,13 @@ async function WaitForPrintEndAsync(address: string, deadline: number): Promise<
         }
 
         if (Date.now() >= deadline) {
+            printer?.Disconnect();
             if (lastError != null) {
                 throw lastError;
             }
             throw new CliError('timeout', 'The print is still running. Waiting stopped, the print continues.');
         }
-        await Delay(Math.max(0, Math.min(waitPollMilliseconds, deadline - Date.now())));
+        await Delay(Math.max(0, Math.min(pause, deadline - Date.now())));
     }
 }
 
