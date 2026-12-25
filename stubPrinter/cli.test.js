@@ -163,6 +163,31 @@ test('understands PrusaSlicer files', async () => {
     assert.match(converted, /G1 X-\.5 Y2 E1\.5 F600/);
 });
 
+test('names the tool in temperature changes and lets E count up', () => {
+    const { CuraToFlashforge } = require('../src/cliDist/printerSdk/curaToFlashforge.js');
+    const body = (...lines) => CuraToFlashforge.Convert(['M104 S210', ';End Start', ...lines, ';end gcode', 'M104 S0 T0'].join('\n'))
+        .text.trim().split('\n');
+
+    assert.deepEqual(
+        body('M82 ; absolute', 'G92 E0', 'M104 S200 ; set temperature', 'M104 S190.0', 'M104 S180 T1',
+            'G1 E5 F1500', 'G1 X1 E7', 'G1 E2', 'G92 E0', 'G1 X9', 'G1 E5', 'G1 X1 E6.5'),
+        ['M104 S210', ';End Start', 'M82 ; absolute', 'G92 E0', 'M104 S200 T0', 'M104 S190 T0', 'M104 S180 T1',
+            'G1 E5 F1500', 'G1 X1 E7 F1500', 'G1 E2 F1500', 'G1 X9 F1500', 'G1 E7 F1500', 'G1 X1 E8.5 F1500',
+            ';end gcode', 'M104 S0 T0']);
+
+    // An end block that extrudes gets its own count back.
+    assert.match(CuraToFlashforge.Convert(';End Start\nG1 E5 F1500\nG92 E0\nG1 X1 E1\n;end gcode\nG1 E-1\n').text,
+        /G1 X1 E6 F1500\nG92 E1\n;end gcode\nG1 E-1\n/);
+
+    // Converting twice changes nothing.
+    const once = CuraToFlashforge.Convert(';End Start\nG1 E5 F1500\nG92 E0\nG1 X1 E1\n;end gcode\n').text;
+    assert.equal(CuraToFlashforge.Convert(once).text.replace(/G92.*\n/g, ''), once.replace(/G92.*\n/g, ''));
+
+    // Relative extrusion keeps its values, and a very long count is reset.
+    assert.deepEqual(body('M83', 'G1 E-5 F1500', 'G92 E0', 'G1 E5').slice(2, -2), ['M83', 'G1 E-5 F1500', 'G92 E0', 'G1 E5 F1500']);
+    assert.deepEqual(body('G1 X1 E10001 F60', 'G92 E0', 'G1 X2 E1').slice(2, -2), ['G1 X1 E10001 F60', 'G92 E0', 'G1 X2 E1 F60']);
+});
+
 test('leaves control to another app, except for stop', async () => {
     const otherApp = net.connect(8899, '127.0.0.1');
     let received = '';

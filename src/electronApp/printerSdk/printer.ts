@@ -506,7 +506,9 @@ export class Printer {
                         + fixed.stats.zSplits + ' Z-splits, '
                         + fixed.stats.g0ToG1 + ' G0->G1, '
                         + fixed.stats.fMovedToEnd + ' F-moved-to-end, '
-                        + fixed.stats.tempsDeDecimalised + ' temps de-decimalised');
+                        + fixed.stats.tempsDeDecimalised + ' temps de-decimalised, '
+                        + fixed.stats.toolsAdded + ' tools added, '
+                        + fixed.stats.extruderResetsRemoved + ' extruder resets removed');
                     modelBytes = Buffer.from(fixed.text, 'latin1');
                 }
 

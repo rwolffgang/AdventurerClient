@@ -12,6 +12,12 @@
  *   - Travel must be G1, not G0 (FlashPrint never emits G0)
  *   - The F (feed-rate) parameter must be LAST on the line, not first
  *   - M104/M140 temperatures must be integers (S210, not S210.0)
+ *   - A temperature change during the print needs the tool (M104 S200 T0). The
+ *     Adventurer III Pro ignored "M104 S200 ; set temperature"
+ *
+ * FlashPrint also lets E count up through the whole print. PrusaSlicer sets it
+ * back to zero (G92 E0) at every retraction, so those resets are removed and E
+ * is made continuous.
  *
  * Only the PRINT BODY (between ';End Start' and ';end gcode') is rewritten; the
  * FlashForge-native start/end blocks are left untouched. Running it on gcode
@@ -28,6 +34,8 @@ export interface CuraFixStats {
     g0ToG1: number;
     fMovedToEnd: number;
     tempsDeDecimalised: number;
+    toolsAdded: number;
+    extruderResetsRemoved: number;
 }
 
 export class CuraToFlashforge {
@@ -40,11 +48,23 @@ export class CuraToFlashforge {
     /** Strip decimals from M104/M109/M140/M190 temperatures. */
     private static readonly MNoDecimal = true;
 
+    /** Name the tool in M104/M109 and drop the comment behind it. */
+    private static readonly AddTool = true;
+    /** Remove G92 E resets and let E count up instead. */
+    private static readonly ContinuousE = true;
+    /**
+     * Keep a reset once E has passed this many millimetres, as Cura does, so
+     * that E doesn't lose precision in the firmware.
+     */
+    private static readonly MaxContinuousE = 10000;
+
     /** Body is everything strictly between these two markers (case-insensitive). */
     private static readonly BodyStartMarker = ';end start';
     private static readonly BodyEndMarker = ';end gcode';
 
     private static readonly MoveRegex = /^(G[01])\b(.*)$/;
+    private static readonly ExtruderResetRegex = /^G92\s+E(-?\d*\.?\d+)$/;
+    private static readonly NozzleTempRegex = /^(M10[49]\s+S\d+)$/;
     private static readonly TempRegex = /^(M(?:104|109|140|190)\b.*?)S(-?\d+\.\d+)(.*)$/;
 
     /**
@@ -64,7 +84,12 @@ export class CuraToFlashforge {
         const out: string[] = [];
         let inBody = false;
         let lastF: string | null = null;
-        const stats: CuraFixStats = { zSplits: 0, g0ToG1: 0, fMovedToEnd: 0, tempsDeDecimalised: 0 };
+        const stats: CuraFixStats = { zSplits: 0, g0ToG1: 0, fMovedToEnd: 0, tempsDeDecimalised: 0, toolsAdded: 0, extruderResetsRemoved: 0 };
+        // E as the file counts it, and how far the printer's count is ahead of it.
+        // Unknown (null) until the body sets it.
+        let fileE: number | null = null;
+        let offsetE = 0;
+        let relativeE = false;
 
         const lines = text.split(/\r?\n/);
         // text.splitlines() in Python does not yield a trailing empty element
@@ -73,7 +98,7 @@ export class CuraToFlashforge {
             lines.pop();
         }
 
-        for (const raw of lines) {
+        for (const [index, raw] of lines.entries()) {
             let line = raw;
             const low = line.trim().toLowerCase();
 
@@ -87,6 +112,12 @@ export class CuraToFlashforge {
 
             if (low === CuraToFlashforge.BodyEndMarker) {
                 inBody = false;
+                const endBlockExtrudes = lines.slice(index).some(l => /^G[01]\b[^;]*E/i.test(l));
+                if (offsetE !== 0 && endBlockExtrudes) {
+                    // The end block is left as it is, so give it its own count back.
+                    out.push('G92 E' + CuraToFlashforge.FormatE(fileE ?? 0));
+                }
+                offsetE = 0;
                 out.push(line);
                 continue;
             }
@@ -106,7 +137,32 @@ export class CuraToFlashforge {
             }
 
             const [code, comment] = CuraToFlashforge.SplitLine(line);
-            const move = CuraToFlashforge.MoveRegex.exec(code.trim());
+            const command = code.trim();
+
+            if (CuraToFlashforge.AddTool && CuraToFlashforge.NozzleTempRegex.test(command)) {
+                stats.toolsAdded++;
+                out.push(command + ' T0');
+                continue;
+            }
+
+            if (/^M8[23]\b/.test(command)) {
+                relativeE = command.startsWith('M83');
+            }
+
+            const reset = CuraToFlashforge.ExtruderResetRegex.exec(command);
+            if (reset != null && CuraToFlashforge.ContinuousE && !relativeE) {
+                const newE = parseFloat(reset[1]);
+                const printerE = fileE == null ? null : fileE + offsetE;
+                fileE = newE;
+                if (printerE != null && printerE < CuraToFlashforge.MaxContinuousE) {
+                    offsetE = printerE - newE;
+                    stats.extruderResetsRemoved++;
+                    continue;
+                }
+                offsetE = 0;
+            }
+
+            const move = CuraToFlashforge.MoveRegex.exec(command);
             if (move == null) {
                 out.push(line);
                 continue;
@@ -114,6 +170,16 @@ export class CuraToFlashforge {
 
             const gcode = move[1];
             const params = CuraToFlashforge.ParseParams(move[2]);
+            if (!relativeE) {
+                for (const param of params) {
+                    if (param[0] === 'E') {
+                        fileE = parseFloat(param[1]);
+                        if (offsetE !== 0) {
+                            param[1] = CuraToFlashforge.FormatE(fileE + offsetE);
+                        }
+                    }
+                }
+            }
             const hadFFirst = move[2].trimStart().toUpperCase().startsWith('F');
             const wasG0 = gcode === 'G0';
 
@@ -232,6 +298,11 @@ export class CuraToFlashforge {
         }
 
         return { lines, lastF };
+    }
+
+    /** Five decimals, like the slicers write, without trailing zeros. */
+    private static FormatE(value: number): string {
+        return String(parseFloat(value.toFixed(5)));
     }
 
     /** Round M104/M109/M140/M190 temperatures to an integer S value. */

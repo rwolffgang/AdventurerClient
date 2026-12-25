@@ -45,7 +45,7 @@ Source lives under `src/`. The Electron main process entry is `src/electronMain.
 - **`printerSdk/gcodeToGx.ts`** — Wraps plain G-code in FlashForge `.gx` container format before upload.
 - **`printerSdk/machineCommands.ts`** — G-code command identifiers (`M119`, `M28`, `M29`, `M23`, etc.).
 - **`angularApp/services/printerService.ts`** — Injectable service used by UI components; manages connection lifecycle, polling suspend during transfer, upload file naming, and transfer progress state.
-- **`printerSdk/curaToFlashforge.ts`** — Rewrites Cura G-code into the subset the Adventurer firmware understands.
+- **`printerSdk/curaToFlashforge.ts`** — Rewrites Cura and PrusaSlicer G-code into the subset the Adventurer firmware understands. That includes temperature changes during a print, which the Adventurer III Pro ignored without the tool number (`M104 S200 T0` works), and an extruder position that counts up through the whole print, as in FlashPrint's files.
 - **`printerSdk/printFiles.ts`** — Which files can be printed and what they are called on the printer.
 - **`cli/cli.ts`** — The `adventurer` command. Uses the printer SDK directly in Node.js; `cli/nodeShim.ts` stands in for the Electron window. Connects anew for each command.
 - **`stubPrinter/stubPrinter.js`** — Local fake printer for development without hardware.
