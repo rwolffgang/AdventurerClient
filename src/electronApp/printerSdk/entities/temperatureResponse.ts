@@ -46,15 +46,26 @@ export class TemperatureResponse implements IPrinterResponse {
     }
 
     /**
+     * The highest nozzle reading that still counts as room temperature.
+     */
+    private static readonly MaxAmbientNozzleTemp = 40;
+
+    /**
      * Adventurer bed thermistors read roughly 10-12 °C below ambient when cold.
-     * Use the nozzle reading as a stand-in when the bed is not being heated.
+     * When the whole printer is cold, the nozzle reading stands in for the bed.
+     * A nozzle that is heating, or still warm after a print, says nothing about
+     * the bed, so the raw bed reading is kept then.
      */
     private ApplyAmbientBedCorrection(): void {
-        if (this.BuildPlateTargetTemp !== 0) {
+        if (this.BuildPlateTargetTemp !== 0 || this.Tool0TargetTemp !== 0) {
             return;
         }
 
         if (!Number.isFinite(this.Tool0Temp) || !Number.isFinite(this.BuildPlateTemp)) {
+            return;
+        }
+
+        if (this.Tool0Temp > TemperatureResponse.MaxAmbientNozzleTemp) {
             return;
         }
 
